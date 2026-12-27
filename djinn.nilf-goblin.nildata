@@ -1,0 +1,20 @@
+nildata 1
+object
+  schema is "djinn.project.v1"
+  name is "nilf-goblin"
+  version is "v1-rc.1"
+  build is an object
+    driver is "cmake-unit"
+    packageFiles is an array
+      item is "README.md"
+      item is "SECURITY.md"
+      item is "contributors.md"
+      item is "docs"
+      item is "nil.project.nildata"
+      item is "samples"
+      item is "scripts"
+      item is "src"
+      item is "tests"
+    end array
+  end object
+end object
