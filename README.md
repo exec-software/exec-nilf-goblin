@@ -59,7 +59,7 @@ interactive rendering remain outside this front end.
 ## Build and inspect a script
 
 Run from this repository's root, mounted at `goblin/` in
-[NIL Framework](https://github.com/exec-software/exec-nil-framework).
+[NIL Framework](https://github.com/exec-software/exec-nilf).
 The scripts default to the sibling `../sdk`. For a separate checkout,
 set `NIL_SDK` to an SDK directory with `nilcompiler`, `nilinterpreter`
 and the `nil.std.text` operations `byte_at` and `from_byte`.
@@ -87,8 +87,8 @@ use the project manifest from the same directory.
 ## Implementation
 
 Goblin keeps the parser in an unprivileged Matrix program, separate from
-the kernel and the C++ compiler shared by [Ny](https://github.com/exec-software/exec-nil-framework/blob/master/ny/README.md) and
-[Matrix](https://github.com/exec-software/exec-nil-framework/blob/master/matrix/README.md). This limits where the shell processes
+the kernel and the C++ compiler shared by [Ny](https://github.com/exec-software/exec-nilf/blob/master/ny/README.md) and
+[Matrix](https://github.com/exec-software/exec-nilf/blob/master/matrix/README.md). This limits where the shell processes
 untrusted input. Matrix handles the string operations directly, so the
 parser needs no foreign-function bridge. The parser runs under the interpreter.
 [NIL-0185](docs/design/NIL-0185-lexer-escape-byte.md) documents compatibility
@@ -116,11 +116,12 @@ MIT. Copyright 2008–2026 Execute Software.
 
 ## Component references
 
+- [Executable build and test scripts](docs/design/NIL-0201-executable-scripts.md)
 - [NIL-0185: Name the Goblin lexer's escape byte explicitly](docs/design/NIL-0185-lexer-escape-byte.md)
 
 ## Source package
 
-[NIL Framework](https://github.com/exec-software/exec-nil-framework) mounts this
+[NIL Framework](https://github.com/exec-software/exec-nilf) mounts this
 unit at `goblin`. The [Execute project](djinn.nilf-goblin.nildata) and
 [version](version) identify the source archive independently of SDK releases.
 
