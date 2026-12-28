@@ -1,7 +1,7 @@
 !!! goblin.parser — tokens to a tagged AST.
 !!!
 !!! Recursive descent over the minimum slice of Anomalous decision 0010's grammar, carried
-!!! over unchanged by Goblin decision 0002 except for the version keyword.
+!!! over unchanged by Execute decision 0002 except for the version keyword.
 !!!
 !!! The parser state is held in book variables rather than threaded through
 !!! every paragraph.  Matrix passes records by value, so an arena threaded
@@ -208,7 +208,7 @@ end paragraph
 !!! leaves multi-argument calls exactly as strict as they were.
 !!!
 !!! Recorded in `docs/grammar.ebnf` and in the Djinn roadmap as a correction
-!!! owed back to `exec-anomalous` Anomalous decision 0010.
+!!! owed back to Anomalous decision 0010.
 
 argument-list receives inside as text returns number begin paragraph
     value opened is peek with nothing

@@ -67,7 +67,7 @@ field               = identifier, ":", expression ;
  * carries no information. With two arguments a reader cannot tell them apart
  * by position, so every argument must be named again.
  *
- * This is a correction owed back to exec-anomalous Anomalous decision 0010. *)
+ * This is a correction owed back to Anomalous decision 0010. *)
 arguments           = sole_positional | named_arguments ;
 sole_positional     = expression ;
 named_arguments     = argument, { ",", argument }, [ "," ] ;
