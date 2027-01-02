@@ -1,0 +1,992 @@
+!!! goblin.eval — evaluation of the pure subset.
+!!!
+!!! This is step 4 of Anomalous decision 0010's implementation sequence:
+!!! "type checking, pure structured values, result propagation, evaluation
+!!! budgets, and property or fuzz tests", which that document places *before*
+!!! step 5's "first observation rite schemas and a mock control plane" and well
+!!! before step 7's "preview and commit against the real policy path".
+!!!
+!!! So this evaluator performs no system effect of any kind, and the reason is
+!!! the sequence rather than caution: there is no rite to call yet, mock or
+!!! otherwise.  `invoke`, `preview` and `commit` are parsed, their authority is
+!!! checked, and then they are REFUSED -- they do not quietly return a
+!!! plausible value.  A shell that answered `invoke fs.list(...)` with an
+!!! invented directory listing would be the worst failure available to it.
+!!!
+!!! What is not here, and is owed: the type checker.  Step 4 names it in the
+!!! same sentence as these values, and it is not written.  Kinds are checked
+!!! where a builtin reads one, which catches the same mistakes one call later
+!!! and with a worse message than a checker would give.
+!!!
+!!! Copyright MMVIII - MMXXVI Execute Software.  All rights reserved.
+
+book goblin.eval
+
+read nil.std.core
+read nil.std.text
+read everything from goblin.ast
+read everything from goblin.value
+
+
+!!! --- State, held in book variables for goblin.parser's stated reason: Matrix
+!!! passes records by value, so threading an environment through a recursive
+!!! evaluator copies it at every call.  One evaluation runs at a time.
+
+binding begin record
+    field name as text
+    field slot as number
+end record
+
+
+grant begin record
+    field name as text
+    field rites as array of text
+end record
+
+
+variable bound as array of binding is []
+variable grants as array of grant is []
+variable steps as number is 0
+
+public constant step-budget as number is 200000
+
+
+!!! The result of one evaluated expression.
+!!!
+!!! `ok` false means evaluation STOPPED: a propagated error, a refusal, or an
+!!! exhausted budget.  It does not mean "the value is an error" -- an error is
+!!! an ordinary value under `result<T, error>`, and a program may hold one
+!!! without stopping.  Conflating the two is how `?` ends up meaning nothing.
+
+public outcome begin record
+    field ok as boolean
+    field slot as number
+    field complaint as text
+    field line as number
+    field column as number
+end record
+
+
+!!! What a whole program produced.
+
+public run-result begin record
+    field ok as boolean
+    field complaint as text
+    field line as number
+    field column as number
+    field lines as array of text
+end record
+
+
+no-text returns array of text begin paragraph
+    variable none as array of text is []
+    give none
+end paragraph
+
+
+good receives slot as number returns outcome begin paragraph
+    give build outcome with ok being true, slot being slot, complaint being "",
+        line being 0, column being 0
+end paragraph
+
+
+halt receives said as text, one-node as node returns outcome begin paragraph
+    give build outcome with ok being false, slot being 0, complaint being said,
+        line being one-node.line, column being one-node.column
+end paragraph
+
+
+!!! --- Steps.  Every node entered costs one.
+
+spend returns boolean begin paragraph
+    set goblin.eval::steps to goblin.eval::steps plus 1
+    give goblin.eval::steps is less than (step-budget plus 1)
+end paragraph
+
+
+!!! --- The environment.
+
+look-up receives name as text returns number begin paragraph
+    repeat for each one in goblin.eval::bound
+        when one.name equals name then
+            give one.slot
+        end when
+    end repeat
+    give minus 1
+end paragraph
+
+
+already-bound receives name as text returns boolean begin paragraph
+    give (look-up with name being name) is greater than (minus 1)
+end paragraph
+
+
+bind receives name as text, slot as number returns nothing begin paragraph
+    append (build binding with name being name, slot being slot) to goblin.eval::bound
+    give nothing
+end paragraph
+
+
+!!! --- Declared authority.
+!!!
+!!! A `requires` block is the only way a binding name enters scope for a `with`
+!!! clause, and it declares the rites that binding may be presented to.  Both
+!!! halves are checked below.  A `with` clause that named anything at all and
+!!! was then ignored would be worse than no clause, because the source would
+!!! claim a guarantee the runtime does not keep.
+
+declared receives name as text returns boolean begin paragraph
+    repeat for each one in goblin.eval::grants
+        when one.name equals name then
+            give true
+        end when
+    end repeat
+    give false
+end paragraph
+
+
+grants-rite receives name as text, rite as text returns boolean begin paragraph
+    repeat for each one in goblin.eval::grants
+        when one.name equals name then
+            repeat for each allowed in one.rites
+                when allowed equals rite then
+                    give true
+                end when
+            end repeat
+            give false
+        end when
+    end repeat
+    give false
+end paragraph
+
+
+take-requires receives nodes as array of node, which as number returns nothing begin paragraph
+    value block is nodes at which
+    repeat for each kid in block.children
+        value one is nodes at kid
+        variable names as array of text is []
+        repeat for each rite-kid in one.children
+            append (nodes at rite-kid).content to names
+        end repeat
+        append (build grant with name being one.content, rites being names)
+            to goblin.eval::grants
+    end repeat
+    give nothing
+end paragraph
+
+
+!!! --- Arguments, evaluated.
+!!!
+!!! Returned by value rather than held in book variables, because a call's
+!!! argument can itself be a call and book variables would clobber the outer
+!!! call's arguments while the inner one ran.
+
+arg-set begin record
+    field ok as boolean
+    field labels as array of text
+    field slots as array of number
+    field complaint as text
+    field line as number
+    field column as number
+end record
+
+
+find-arg receives labels as array of text, label as text returns number begin paragraph
+    variable at-index as number is 0
+    repeat for each one in labels
+        when one equals label then
+            give at-index
+        end when
+        set at-index to at-index plus 1
+    end repeat
+    give minus 1
+end paragraph
+
+
+!!! --- Reading a record's field.
+
+field-of receives which as number, label as text returns number begin paragraph
+    value one is fetch with which being which
+    repeat for each kid in one.items
+        value part is fetch with which being kid
+        when part.kind equals "field" and part.words equals label then
+            give first-item with which being kid
+        end when
+    end repeat
+    give minus 1
+end paragraph
+
+
+!!! --- Ordering two values of the same kind.
+!!!
+!!! Text compares by bytes and integers by magnitude.  Two values of different
+!!! kinds have no order here, and the caller refuses rather than inventing one:
+!!! a sort that silently orders an int before a text has decided something
+!!! about a schema it was not given.
+
+ahead receives left as number, right as number returns boolean begin paragraph
+    value a is fetch with which being left
+    value b is fetch with which being right
+    when a.kind equals "int" and b.kind equals "int" then
+        give a.whole is less than b.whole
+    end when
+    give (text-before with left being a.words, right being b.words)
+end paragraph
+
+
+!!! Byte order over text.  nil.std.text has no compare, so this is written
+!!! rather than assumed -- and it compares BYTES, which is an ordering and not
+!!! a collation.  A user sorting names in their own language will not get their
+!!! language's order from this, and saying so here is cheaper than a bug report
+!!! that reads "sorting is broken for everyone outside ASCII".
+
+text-before receives left as text, right as text returns boolean begin paragraph
+    value span-left is nil.std.text::length with s being left
+    value span-right is nil.std.text::length with s being right
+    variable shorter as number is span-left
+    when span-right is less than shorter then
+        set shorter to span-right
+    end when
+    variable offset as number is 0
+    repeat while offset is less than shorter
+        value a is byte_at with s being left, index being offset
+        value b is byte_at with s being right, index being offset
+        when a is less than b then
+            give true
+        end when
+        when b is less than a then
+            give false
+        end when
+        set offset to offset plus 1
+    end repeat
+    give span-left is less than span-right
+end paragraph
+
+
+comparable receives left as number, right as number returns boolean begin paragraph
+    value a is fetch with which being left
+    value b is fetch with which being right
+    when a.kind equals "int" and b.kind equals "int" then
+        give true
+    end when
+    when a.kind equals "text" and b.kind equals "text" then
+        give true
+    end when
+    give false
+end paragraph
+
+
+!!! --- The pure builtins.
+!!!
+!!! Every one of these is a transformation of values into values.  None reads a
+!!! clock, a file, an environment variable or a source of randomness, and there
+!!! is no way to write one here that does: this book imports nil.std.core and
+!!! nil.std.text and nothing else, which is the same check exec-lambda's
+!!! ADR 0015 ran on itself.
+
+public is-builtin receives name as text returns boolean begin paragraph
+    when name equals "path" then give true end when
+    when name equals "text.parse_i64" then give true end when
+    when name equals "list.length" then give true end when
+    when name equals "records.select" then give true end when
+    when name equals "records.sort" then give true end when
+    give false
+end paragraph
+
+
+!!! A name that stands for a value rather than a binding.  Deliberately a
+!!! closed, tiny set: these are the ordering constants the spec's own example
+!!! uses, and nothing here is a lookup into anything.
+
+public predefined receives name as text returns number begin paragraph
+    when name equals "sort_order.ascending" then
+        give make-text with words being "ascending"
+    end when
+    when name equals "sort_order.descending" then
+        give make-text with words being "descending"
+    end when
+    give minus 1
+end paragraph
+
+
+public is-predefined receives name as text returns boolean begin paragraph
+    when name equals "sort_order.ascending" then give true end when
+    when name equals "sort_order.descending" then give true end when
+    give false
+end paragraph
+
+
+!!! path(...) -- a validating constructor.
+!!!
+!!! An empty path is refused as a VALUE rather than as a stop, because a
+!!! constructor is fallible and the spec makes a fallible result an ordinary
+!!! `result<T, error>`.  The program decides with `?` whether that ends it.
+
+do-path receives subject as number, has-subject as boolean, one-node as node returns outcome begin paragraph
+    when not has-subject then
+        give halt with said being "path takes one argument: the path as text", one-node being one-node
+    end when
+    value given is fetch with which being subject
+    when not (given.kind equals "text") then
+        give halt with said being ("path takes text, not " plus given.kind), one-node being one-node
+    end when
+    when given.words equals "" then
+        give good with slot being (make-error with code being "path.empty",
+            summary being "a path cannot be empty")
+    end when
+    variable fields as array of number is []
+    append (make-field with label being "path", held being subject) to fields
+    give good with slot being (make-record with fields being fields)
+end paragraph
+
+
+do-parse-i64 receives subject as number, has-subject as boolean, one-node as node returns outcome begin paragraph
+    when not has-subject then
+        give halt with said being "text.parse_i64 takes one argument: the text to read", one-node being one-node
+    end when
+    value given is fetch with which being subject
+    when not (given.kind equals "text") then
+        give halt with said being ("text.parse_i64 takes text, not " plus given.kind), one-node being one-node
+    end when
+    when given.words equals "" then
+        give good with slot being (make-error with code being "text.not_a_number",
+            summary being "empty text is not a number")
+    end when
+    variable total as number is 0
+    variable offset as number is 0
+    variable is-negative as boolean is false
+    value span is nil.std.text::length with s being given.words
+    value lead is byte_at with s being given.words, index being 0
+    when lead equals 45 then
+        set is-negative to true
+        set offset to 1
+    end when
+    when offset is greater than (span minus 1) then
+        give good with slot being (make-error with code being "text.not_a_number",
+            summary being ("not a number: " plus given.words))
+    end when
+    repeat while offset is less than span
+        value code is byte_at with s being given.words, index being offset
+        when code is less than 48 or code is greater than 57 then
+            give good with slot being (make-error with code being "text.not_a_number",
+                summary being ("not a number: " plus given.words))
+        end when
+        set total to (total times 10) plus (code minus 48)
+        set offset to offset plus 1
+    end repeat
+    give good with slot being (make-int with whole being
+        (when is-negative give minus total otherwise give total end when))
+end paragraph
+
+
+do-length receives subject as number, has-subject as boolean, one-node as node returns outcome begin paragraph
+    when not has-subject then
+        give halt with said being "list.length takes one argument: the list", one-node being one-node
+    end when
+    value given is fetch with which being subject
+    when not (given.kind equals "list") then
+        give halt with said being ("list.length takes a list, not " plus given.kind), one-node being one-node
+    end when
+    give good with slot being (make-int with whole being (the length of given.items))
+end paragraph
+
+
+!!! records.select(fields: [...]) -- narrow every record in a list.
+!!!
+!!! A field named but absent is omitted rather than filled in.  A record that
+!!! gains an empty field it never had is a record that lies about its source,
+!!! and a consumer cannot tell that from a genuinely empty value.
+
+do-select receives subject as number, has-subject as boolean,
+    labels as array of text, slots as array of number, one-node as node returns outcome begin paragraph
+    when not has-subject then
+        give halt with said being "records.select needs a list to narrow", one-node being one-node
+    end when
+    value given is fetch with which being subject
+    when not (given.kind equals "list") then
+        give halt with said being ("records.select takes a list, not " plus given.kind), one-node being one-node
+    end when
+    value at-fields is find-arg with labels being labels, label being "fields"
+    when at-fields is less than 0 then
+        give halt with said being "records.select needs a fields: argument", one-node being one-node
+    end when
+    value wanted is fetch with which being (slots at at-fields)
+    when not (wanted.kind equals "list") then
+        give halt with said being ("records.select's fields: takes a list, not " plus wanted.kind),
+            one-node being one-node
+    end when
+    variable out as array of number is []
+    repeat for each row in given.items
+        value one-row is fetch with which being row
+        when not (one-row.kind equals "record") then
+            give halt with said being ("records.select expects records, found " plus one-row.kind),
+                one-node being one-node
+        end when
+        variable kept as array of number is []
+        repeat for each want in wanted.items
+            value label-cell is fetch with which being want
+            when not (label-cell.kind equals "text") then
+                give halt with said being "records.select's fields: takes text labels",
+                    one-node being one-node
+            end when
+            value found is field-of with which being row, label being label-cell.words
+            when found is greater than (minus 1) then
+                append (make-field with label being label-cell.words, held being found) to kept
+            end when
+        end repeat
+        append (make-record with fields being kept) to out
+    end repeat
+    give good with slot being (make-list with items being out)
+end paragraph
+
+
+!!! records.sort(field:, order:) -- a stable insertion sort.
+!!!
+!!! Stable because two rows equal on the sort field keep their original order,
+!!! which is the property that makes sorting twice compose into sorting by two
+!!! keys.  An unstable sort here would make that silently wrong.
+
+do-sort receives subject as number, has-subject as boolean,
+    labels as array of text, slots as array of number, one-node as node returns outcome begin paragraph
+    when not has-subject then
+        give halt with said being "records.sort needs a list to sort", one-node being one-node
+    end when
+    value given is fetch with which being subject
+    when not (given.kind equals "list") then
+        give halt with said being ("records.sort takes a list, not " plus given.kind), one-node being one-node
+    end when
+    value at-field is find-arg with labels being labels, label being "field"
+    when at-field is less than 0 then
+        give halt with said being "records.sort needs a field: argument", one-node being one-node
+    end when
+    value key-cell is fetch with which being (slots at at-field)
+    when not (key-cell.kind equals "text") then
+        give halt with said being ("records.sort's field: takes text, not " plus key-cell.kind),
+            one-node being one-node
+    end when
+    variable descending as boolean is false
+    value at-order is find-arg with labels being labels, label being "order"
+    when at-order is greater than (minus 1) then
+        value order-cell is fetch with which being (slots at at-order)
+        when not (order-cell.kind equals "text") then
+            give halt with said being "records.sort's order: takes sort_order.ascending or sort_order.descending",
+                one-node being one-node
+        end when
+        when order-cell.words equals "descending" then
+            set descending to true
+        otherwise when not (order-cell.words equals "ascending") then
+            give halt with said being ("unknown sort order " plus quote plus order-cell.words plus quote),
+                one-node being one-node
+        end when
+    end when
+
+    variable out as array of number is []
+    repeat for each row in given.items
+        value one-row is fetch with which being row
+        when not (one-row.kind equals "record") then
+            give halt with said being ("records.sort expects records, found " plus one-row.kind),
+                one-node being one-node
+        end when
+        value key is field-of with which being row, label being key-cell.words
+        when key is less than 0 then
+            give halt with said being ("records.sort: no field " plus quote plus key-cell.words
+                plus quote plus " on a row"), one-node being one-node
+        end when
+        !!! Insert into place, scanning from the end so equal keys stay in
+        !!! arrival order: on an equal key neither `ahead` holds, the scan
+        !!! stops, and the new row lands after the rows already there.
+        !!!
+        !!! The stop is a flag rather than `set at-index to 0`, which is what
+        !!! this loop did when it was first written.  Clearing the index to
+        !!! leave the loop also threw away the position the loop had just
+        !!! found, so every row was inserted at the front and the whole sort
+        !!! came out in reverse arrival order.  It looked sorted on a
+        !!! single-element list and on nothing else.
+        variable at-index as number is the length of out
+        variable scanning as boolean is true
+        repeat while scanning
+            when at-index is less than 1 then
+                set scanning to false
+            otherwise
+                value other is field-of with which being (out at (at-index minus 1)),
+                    label being key-cell.words
+                when other is less than 0 then
+                    give halt with said being ("records.sort: no field " plus quote
+                        plus key-cell.words plus quote plus " on a row"), one-node being one-node
+                end when
+                when not (comparable with left being key, right being other) then
+                    give halt with said being "records.sort: the sort field holds mixed kinds",
+                        one-node being one-node
+                end when
+                value before is when descending
+                    give ahead with left being other, right being key
+                    otherwise give ahead with left being key, right being other end when
+                when before then
+                    set at-index to at-index minus 1
+                otherwise
+                    set scanning to false
+                end when
+            end when
+        end repeat
+        append 0 to out
+        variable shift as number is (the length of out) minus 1
+        repeat while shift is greater than at-index
+            set out at shift to out at (shift minus 1)
+            set shift to shift minus 1
+        end repeat
+        set out at at-index to row
+    end repeat
+    give good with slot being (make-list with items being out)
+end paragraph
+
+
+apply-builtin receives name as text, subject as number, has-subject as boolean,
+    labels as array of text, slots as array of number, one-node as node returns outcome begin paragraph
+    when name equals "path" then
+        give do-path with subject being subject, has-subject being has-subject, one-node being one-node
+    end when
+    when name equals "text.parse_i64" then
+        give do-parse-i64 with subject being subject, has-subject being has-subject, one-node being one-node
+    end when
+    when name equals "list.length" then
+        give do-length with subject being subject, has-subject being has-subject, one-node being one-node
+    end when
+    when name equals "records.select" then
+        give do-select with subject being subject, has-subject being has-subject,
+            labels being labels, slots being slots, one-node being one-node
+    end when
+    when name equals "records.sort" then
+        give do-sort with subject being subject, has-subject being has-subject,
+            labels being labels, slots being slots, one-node being one-node
+    end when
+    give halt with said being ("no such function " plus quote plus name plus quote), one-node being one-node
+end paragraph
+
+
+!!! --- Expressions.
+!!!
+!!! `effect-ok` carries where an effect is allowed to appear.  The spec is
+!!! explicit: "The initial pipeline operator accepts pure transformations only.
+!!! An effectful stage must be named in an `invoke`, `preview`, or `commit`
+!!! expression and bound to a variable."  So an effect is legal as the whole of
+!!! a `let` initialiser and nowhere else -- not as a pipeline head, not inside
+!!! a call's arguments, not as an element of a list.  Passing the permission
+!!! down the recursion is what makes that a rule rather than a remark.
+
+eval-node receives nodes as array of node, which as number,
+    effect-ok as boolean returns outcome begin paragraph
+    value one is nodes at which
+    when not (spend with nothing) then
+        give halt with said being ("evaluation budget exhausted after "
+            plus (step-budget becomes text) plus " steps"), one-node being one
+    end when
+    when over-budget with nothing then
+        give halt with said being ("value budget exhausted after "
+            plus (cell-budget becomes text) plus " values"), one-node being one
+    end when
+
+    when one.kind equals "int" then
+        give eval-int with one-node being one
+    end when
+    when one.kind equals "text" then
+        give good with slot being (make-text with words being one.content)
+    end when
+    when one.kind equals "bytes" then
+        give good with slot being (make-bytes with words being one.content)
+    end when
+    when one.kind equals "bool" then
+        give good with slot being (make-bool with flag being (one.content equals "true"))
+    end when
+    when one.kind equals "name" then
+        give eval-name with one-node being one
+    end when
+    when one.kind equals "list" then
+        give eval-list with nodes being nodes, which being which
+    end when
+    when one.kind equals "record" then
+        give eval-record with nodes being nodes, which being which
+    end when
+    when one.kind equals "call" then
+        give eval-call with nodes being nodes, which being which,
+            subject being 0, has-subject being false
+    end when
+    when one.kind equals "pipeline" then
+        give eval-pipeline with nodes being nodes, which being which
+    end when
+    when one.kind equals "try" then
+        give eval-try with nodes being nodes, which being which, effect-ok being effect-ok
+    end when
+    when one.kind equals "invoke" or one.kind equals "preview" then
+        give eval-effect with nodes being nodes, which being which, effect-ok being effect-ok
+    end when
+    when one.kind equals "commit" then
+        give eval-commit with nodes being nodes, which being which, effect-ok being effect-ok
+    end when
+    give halt with said being ("cannot evaluate a " plus one.kind plus " here"), one-node being one
+end paragraph
+
+
+!!! An integer literal.  The lexer kept the digits as written, so the overflow
+!!! check happens here.  The spec lists integer overflow among the errors, and
+!!! a wrapped value that looks plausible is the one outcome worse than a refusal.
+
+eval-int receives one-node as node returns outcome begin paragraph
+    variable total as number is 0
+    value span is nil.std.text::length with s being one-node.content
+    variable offset as number is 0
+    repeat while offset is less than span
+        value code is byte_at with s being one-node.content, index being offset
+        value digit is code minus 48
+        when total is greater than 922337203685477580 then
+            give halt with said being "integer literal is too large for a 64-bit value",
+                one-node being one-node
+        end when
+        set total to total times 10
+        when total is greater than (9223372036854775807 minus digit) then
+            give halt with said being "integer literal is too large for a 64-bit value",
+                one-node being one-node
+        end when
+        set total to total plus digit
+        set offset to offset plus 1
+    end repeat
+    give good with slot being (make-int with whole being total)
+end paragraph
+
+
+eval-name receives one-node as node returns outcome begin paragraph
+    value found is look-up with name being one-node.content
+    when found is greater than (minus 1) then
+        give good with slot being found
+    end when
+    when is-predefined with name being one-node.content then
+        give good with slot being (predefined with name being one-node.content)
+    end when
+    !!! A bare name that happens to be a function is the pipeline mistake the
+    !!! grammar refuses, so it gets the rule rather than "not defined".
+    when is-builtin with name being one-node.content then
+        give halt with said being (quote plus one-node.content plus quote
+            plus " is a function; a stage must be a call, so write "
+            plus one-node.content plus "(...)"), one-node being one-node
+    end when
+    give halt with said being ("nothing is bound to " plus quote plus one-node.content plus quote),
+        one-node being one-node
+end paragraph
+
+
+eval-list receives nodes as array of node, which as number returns outcome begin paragraph
+    value one is nodes at which
+    variable items as array of number is []
+    repeat for each kid in one.children
+        value part is eval-node with nodes being nodes, which being kid, effect-ok being false
+        when not part.ok then
+            give part
+        end when
+        append part.slot to items
+    end repeat
+    give good with slot being (make-list with items being items)
+end paragraph
+
+
+!!! A record literal.  The parser already refused a duplicate field, which the
+!!! spec lists among its errors, so nothing here has to check for one.
+
+eval-record receives nodes as array of node, which as number returns outcome begin paragraph
+    value one is nodes at which
+    variable fields as array of number is []
+    repeat for each kid in one.children
+        value part is nodes at kid
+        value held is eval-node with nodes being nodes, which being (part.children at 0),
+            effect-ok being false
+        when not held.ok then
+            give held
+        end when
+        append (make-field with label being part.content, held being held.slot) to fields
+    end repeat
+    give good with slot being (make-record with fields being fields)
+end paragraph
+
+
+eval-args receives nodes as array of node, which as number returns arg-set begin paragraph
+    value one is nodes at which
+    variable labels as array of text is []
+    variable slots as array of number is []
+    repeat for each kid in one.children
+        value part is nodes at kid
+        value held is eval-node with nodes being nodes, which being (part.children at 0),
+            effect-ok being false
+        when not held.ok then
+            give build arg-set with ok being false, labels being labels, slots being slots,
+                complaint being held.complaint, line being held.line, column being held.column
+        end when
+        append part.content to labels
+        append held.slot to slots
+    end repeat
+    give build arg-set with ok being true, labels being labels, slots being slots,
+        complaint being "", line being 0, column being 0
+end paragraph
+
+
+!!! A call.
+!!!
+!!! `subject` is the value a pipeline handed in.  Standalone, a call's sole
+!!! positional argument -- the one the grammar allows because a validating
+!!! constructor's name already says what its single value means -- becomes the
+!!! subject instead.
+
+eval-call receives nodes as array of node, which as number,
+    subject as number, has-subject as boolean returns outcome begin paragraph
+    value one is nodes at which
+    when not (is-builtin with name being one.content) then
+        give halt with said being ("no such function " plus quote plus one.content plus quote
+            plus "; this evaluator has no rites, only pure functions"), one-node being one
+    end when
+    value taken is eval-args with nodes being nodes, which being (one.children at 0)
+    when not taken.ok then
+        give build outcome with ok being false, slot being 0, complaint being taken.complaint,
+            line being taken.line, column being taken.column
+    end when
+
+    variable use-subject as number is subject
+    variable have as boolean is has-subject
+    variable labels as array of text is []
+    variable slots as array of number is []
+    variable at-index as number is 0
+    repeat for each label in taken.labels
+        when label equals "" then
+            when have then
+                give halt with said being ("a piped stage already has its subject, so "
+                    plus one.content plus " cannot also take a positional argument"),
+                    one-node being one
+            end when
+            set use-subject to taken.slots at at-index
+            set have to true
+        otherwise
+            append label to labels
+            append (taken.slots at at-index) to slots
+        end when
+        set at-index to at-index plus 1
+    end repeat
+
+    give apply-builtin with name being one.content, subject being use-subject,
+        has-subject being have, labels being labels, slots being slots, one-node being one
+end paragraph
+
+
+!!! A pipeline.
+!!!
+!!! The head is evaluated, then each stage receives the previous value as its
+!!! subject.  An error VALUE travels the pipeline untouched rather than being
+!!! fed to the next stage: the spec says a stage returns a value or a result,
+!!! and handing an error to `records.select` as though it were a list is how a
+!!! failure turns into a second, unrelated complaint three stages later.
+
+eval-pipeline receives nodes as array of node, which as number returns outcome begin paragraph
+    value one is nodes at which
+    value head is eval-node with nodes being nodes, which being (one.children at 0),
+        effect-ok being false
+    when not head.ok then
+        give head
+    end when
+    variable carried as number is head.slot
+    variable at-index as number is 1
+    value total is the length of one.children
+    repeat while at-index is less than total
+        when is-error with which being carried then
+            give good with slot being carried
+        end when
+        value staged is eval-call with nodes being nodes, which being (one.children at at-index),
+            subject being carried, has-subject being true
+        when not staged.ok then
+            give staged
+        end when
+        set carried to staged.slot
+        set at-index to at-index plus 1
+    end repeat
+    give good with slot being carried
+end paragraph
+
+
+!!! Postfix `?` -- transparent propagation, and nothing else.
+!!!
+!!! The spec is exact about this: "Errors are ordinary typed values under
+!!! `result<T, error>`.  Pattern matching will allow explicit recovery; `?` is
+!!! only transparent propagation."  So `?` does not catch, log, default or
+!!! convert.  On an error value it ends the submission carrying that error; on
+!!! anything else it is the value unchanged.
+
+eval-try receives nodes as array of node, which as number,
+    effect-ok as boolean returns outcome begin paragraph
+    value one is nodes at which
+    value inner is eval-node with nodes being nodes, which being (one.children at 0),
+        effect-ok being effect-ok
+    when not inner.ok then
+        give inner
+    end when
+    when is-error with which being inner.slot then
+        value failed is fetch with which being inner.slot
+        value summary is fetch with which being (first-item with which being inner.slot)
+        give build outcome with ok being false, slot being inner.slot,
+            complaint being (failed.words plus ": " plus summary.words),
+            line being one.line, column being one.column
+    end when
+    give good with slot being inner.slot
+end paragraph
+
+
+!!! --- Effects: checked, then refused.
+!!!
+!!! The authority clause is checked BEFORE the refusal, and the order is the
+!!! point.  If this book refused every effect first and never read the `with`
+!!! clause, the clause would be decoration and the day a rite arrived the check
+!!! would be written from scratch against no tests.  Checking first means an
+!!! undeclared binding is a denial today, with a test, on the real path.
+!!!
+!!! What is NOT claimed: that a granted binding authorises anything.  Nothing
+!!! is granted because nothing is held -- a sigil is an opaque session binding
+!!! and no session exists.  This checks the static half of authority: that the
+!!! program declared what it presents, and presents only what it declared.
+
+check-authority receives nodes as array of node, which as number,
+    rite as text, one-node as node returns outcome begin paragraph
+    value clause is nodes at which
+    repeat for each kid in clause.children
+        value named is (nodes at kid).content
+        when not (declared with name being named) then
+            give halt with said being ("no requires block declares " plus quote plus named
+                plus quote plus "; authority cannot be acquired here, only declared and presented"),
+                one-node being (nodes at kid)
+        end when
+        when not (grants-rite with name being named, rite being rite) then
+            give halt with said being (quote plus named plus quote plus " is not declared for "
+                plus rite plus "; widen the requires block or present a binding that covers it"),
+                one-node being (nodes at kid)
+        end when
+    end repeat
+    give good with slot being 0
+end paragraph
+
+
+refuse-effect receives verb as text, rite as text, one-node as node returns outcome begin paragraph
+    give halt with said being ("no rite is installed, so " plus verb plus " " plus rite
+        plus " cannot run; this evaluator is step 4 of the sequence and performs no effects"),
+        one-node being one-node
+end paragraph
+
+
+eval-effect receives nodes as array of node, which as number,
+    effect-ok as boolean returns outcome begin paragraph
+    value one is nodes at which
+    when not effect-ok then
+        give halt with said being ("an " plus one.kind
+            plus " must be bound to a name: write let <name> = " plus one.kind plus " "
+            plus one.content plus "(...) with [...], because a pipeline takes pure transformations only"),
+            one-node being one
+    end when
+    value checked is check-authority with nodes being nodes, which being (one.children at 1),
+        rite being one.content, one-node being one
+    when not checked.ok then
+        give checked
+    end when
+    give refuse-effect with verb being one.kind, rite being one.content, one-node being one
+end paragraph
+
+
+eval-commit receives nodes as array of node, which as number,
+    effect-ok as boolean returns outcome begin paragraph
+    value one is nodes at which
+    when not effect-ok then
+        give halt with said being "a commit must be bound to a name, because a pipeline takes pure transformations only",
+            one-node being one
+    end when
+    !!! A commit names no rite of its own: it commits a plan a preview produced.
+    !!! With no preview able to run, there is no plan to hold, so its authority
+    !!! clause is checked for declaration only.
+    value clause is nodes at (one.children at 1)
+    repeat for each kid in clause.children
+        value named is (nodes at kid).content
+        when not (declared with name being named) then
+            give halt with said being ("no requires block declares " plus quote plus named plus quote),
+                one-node being (nodes at kid)
+        end when
+    end repeat
+    give halt with said being "no rite is installed, so there is no plan to commit; preview and commit arrive at step 7 of the sequence",
+        one-node being one
+end paragraph
+
+
+!!! --- Statements.
+
+eval-statement receives nodes as array of node, which as number returns outcome begin paragraph
+    value one is nodes at which
+
+    when one.kind equals "version" then
+        give good with slot being 0
+    end when
+
+    when one.kind equals "requires" then
+        evaluate take-requires with nodes being nodes, which being which
+        give good with slot being 0
+    end when
+
+    when one.kind equals "let" then
+        !!! Re-binding is refused rather than shadowing.  The spec's lesson
+        !!! about "immutable, deterministic configuration languages" and
+        !!! analyzable evaluation points this way, and a reader who has to know
+        !!! which `let` won is reading a program that cannot be analysed by
+        !!! looking at one line.
+        when already-bound with name being one.content then
+            give halt with said being (quote plus one.content plus quote
+                plus " is already bound; a name is bound once"), one-node being one
+        end when
+        value held is eval-node with nodes being nodes, which being (one.children at 0),
+            effect-ok being true
+        when not held.ok then
+            give held
+        end when
+        evaluate bind with name being one.content, slot being held.slot
+        give good with slot being held.slot
+    end when
+
+    when one.kind equals "express" then
+        give eval-node with nodes being nodes, which being (one.children at 0),
+            effect-ok being false
+    end when
+
+    give halt with said being ("cannot run a " plus one.kind plus " as a statement"), one-node being one
+end paragraph
+
+
+!!! --- A whole program.
+!!!
+!!! `requires` is read as it is reached rather than hoisted, so a `with` clause
+!!! above its own declaration is refused.  Declaring authority after presenting
+!!! it reads as though the presentation were checked against the declaration,
+!!! and it was not.
+
+public run receives nodes as array of node, root as number returns run-result begin paragraph
+    variable fresh-bound as array of binding is []
+    variable fresh-grants as array of grant is []
+    set goblin.eval::bound to fresh-bound
+    set goblin.eval::grants to fresh-grants
+    set goblin.eval::steps to 0
+    evaluate begin-heap with nothing
+
+    variable shown as array of text is []
+    value program is nodes at root
+    repeat for each kid in program.children
+        value done is eval-statement with nodes being nodes, which being kid
+        when not done.ok then
+            give build run-result with ok being false, complaint being done.complaint,
+                line being done.line, column being done.column, lines being shown
+        end when
+        value one is nodes at kid
+        when one.kind equals "express" then
+            append (show with which being done.slot) to shown
+        end when
+        when one.kind equals "let" then
+            append (one.content plus " = " plus (show with which being done.slot)) to shown
+        end when
+    end repeat
+    give build run-result with ok being true, complaint being "", line being 0,
+        column being 0, lines being shown
+end paragraph

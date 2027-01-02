@@ -1,0 +1,26 @@
+goblin 0.1
+
+// A program that runs today.  No rite is named, so nothing here needs
+// authority and nothing here touches the system: these are values, a pipeline
+// of pure transformations over them, and a fallible conversion.
+
+let rows = [
+    { name: "pear",  size: 30 },
+    { name: "apple", size: 10 },
+    { name: "fig",   size: 20 },
+]
+
+rows
+    |> records.sort(field: "size", order: sort_order.descending)
+    |> records.select(fields: ["name", "size"])
+
+rows |> list.length()
+
+// A string is inert.  This is text, not a variable, a command or a glob.
+"$HOME `date` *"
+
+// A fallible conversion returns an ordinary result value.  Without `?` the
+// program holds the error and carries on; with `?` the error would end the
+// submission here and the lines below would not run.
+let parsed = text.parse_i64("1024")
+let refused = text.parse_i64("10x24")

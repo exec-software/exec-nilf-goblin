@@ -1,0 +1,267 @@
+!!! Evaluator checks.
+!!!
+!!! Each check runs a whole program and compares the values it produced, or the
+!!! complaint that stopped it.  Running the program rather than inspecting the
+!!! evaluator's internals is deliberate: these are the only tests that can tell
+!!! "the authority clause is enforced" from "the authority clause is parsed".
+!!!
+!!! Copyright MMVIII - MMXXVI Execute Software.  All rights reserved.
+
+book goblin.tests.eval
+
+read nil.std.core
+read nil.std.text
+read everything from goblin.tests.harness
+read everything from goblin.parser
+read everything from goblin.ast
+read everything from goblin.value
+read everything from goblin.eval
+
+
+!!! --- Run a program and join what it printed, so one check reads one line.
+
+ran-to receives source as text returns text begin paragraph
+    value parsed is parse with source being source
+    when not parsed.ok then
+        give "!parse " plus parsed.complaint
+    end when
+    value done is run with nodes being parsed.nodes, root being parsed.root
+    variable out as text is ""
+    variable first-one as boolean is true
+    repeat for each one-line in done.lines
+        when not first-one then
+            set out to out plus " | "
+        end when
+        set out to out plus one-line
+        set first-one to false
+    end repeat
+    when not done.ok then
+        when not first-one then
+            set out to out plus " | "
+        end when
+        give out plus "!stop " plus done.complaint
+    end when
+    give out
+end paragraph
+
+
+!!! The complaint alone, for checks about refusals.
+
+stopped-by receives source as text returns text begin paragraph
+    value parsed is parse with source being source
+    when not parsed.ok then
+        give "!parse " plus parsed.complaint
+    end when
+    value done is run with nodes being parsed.nodes, root being parsed.root
+    when done.ok then
+        give "<ran to the end>"
+    end when
+    give done.complaint
+end paragraph
+
+
+public eval-tests returns nothing begin paragraph
+    say ""
+    say "goblin.eval — literals and structure"
+
+    evaluate same-text with label being "an integer literal",
+        actual being (ran-to with source being "goblin 0.1" plus newline plus "42"),
+        expected being "42"
+
+    evaluate same-text with label being "a negative result from a parse",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "text.parse_i64(" plus quote plus "-7" plus quote plus ")"),
+        expected being "-7"
+
+    evaluate same-text with label being "booleans are values, not truthy text",
+        actual being (ran-to with source being "goblin 0.1" plus newline plus "true" plus newline plus "false"),
+        expected being "true | false"
+
+    evaluate same-text with label being "an inert string keeps its bytes",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus quote plus "$HOME `date` *" plus quote),
+        expected being (quote plus "$HOME `date` *" plus quote)
+
+    evaluate same-text with label being "a list of records renders in order",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "[{ b: 2 }, { a: 1 }]"),
+        expected being "[{b: 2}, {a: 1}]"
+
+    evaluate same-text with label being "a let binds and the name reads back",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "let one = 1" plus newline plus "one"),
+        expected being "one = 1 | 1"
+
+    evaluate same-text with label being "a name is bound once",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "let one = 1" plus newline plus "let one = 2"),
+        expected being (quote plus "one" plus quote plus " is already bound; a name is bound once")
+
+    evaluate same-text with label being "an unbound name is refused",
+        actual being (stopped-by with source being "goblin 0.1" plus newline plus "missing"),
+        expected being ("nothing is bound to " plus quote plus "missing" plus quote)
+
+    say ""
+    say "goblin.eval — pipelines"
+
+    evaluate same-text with label being "a stage receives the piped value as its subject",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "[1, 2, 3] |> list.length()"),
+        expected being "3"
+
+    evaluate same-text with label being "records.sort orders ascending by text",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "[{ name: " plus quote plus "pear" plus quote plus " }, { name: "
+            plus quote plus "apple" plus quote plus " }] |> records.sort(field: "
+            plus quote plus "name" plus quote plus ", order: sort_order.ascending)"),
+        expected being ("[{name: " plus quote plus "apple" plus quote plus "}, {name: "
+            plus quote plus "pear" plus quote plus "}]")
+
+    evaluate same-text with label being "records.sort orders descending by number",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "[{ n: 1 }, { n: 3 }, { n: 2 }] |> records.sort(field: "
+            plus quote plus "n" plus quote plus ", order: sort_order.descending)"),
+        expected being "[{n: 3}, {n: 2}, {n: 1}]"
+
+    !!! Stability is the property that makes sorting twice compose into sorting
+    !!! by two keys, so it is checked rather than assumed: equal keys must come
+    !!! out in arrival order.
+    evaluate same-text with label being "an equal sort key keeps arrival order",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "[{ k: 1, tag: " plus quote plus "first" plus quote
+            plus " }, { k: 1, tag: " plus quote plus "second" plus quote
+            plus " }] |> records.sort(field: " plus quote plus "k" plus quote plus ")"),
+        expected being ("[{k: 1, tag: " plus quote plus "first" plus quote
+            plus "}, {k: 1, tag: " plus quote plus "second" plus quote plus "}]")
+
+    evaluate same-text with label being "records.select narrows to the named fields",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "[{ a: 1, b: 2 }] |> records.select(fields: [" plus quote plus "b" plus quote plus "])"),
+        expected being "[{b: 2}]"
+
+    evaluate same-text with label being "a field named but absent is omitted, not invented",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "[{ a: 1 }] |> records.select(fields: [" plus quote plus "zz" plus quote plus "])"),
+        expected being "[{}]"
+
+    evaluate same-text with label being "a bare name as a stage teaches the rule",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "let f = 1" plus newline plus "[1] |> list.length()" plus newline
+            plus "list.length"),
+        expected being (quote plus "list.length" plus quote
+            plus " is a function; a stage must be a call, so write list.length(...)")
+
+    say ""
+    say "goblin.eval — results propagate only where asked"
+
+    evaluate same-text with label being "a failed conversion is a value, not a stop",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "text.parse_i64(" plus quote plus "12x" plus quote plus ")"),
+        expected being "error text.not_a_number: not a number: 12x"
+
+    evaluate same-text with label being "an empty path is refused as a value",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "path(" plus quote plus quote plus ")"),
+        expected being "error path.empty: a path cannot be empty"
+
+    evaluate same-text with label being "postfix ? propagates and ends the submission",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "let n = text.parse_i64(" plus quote plus "12x" plus quote plus ")?"),
+        expected being "text.not_a_number: not a number: 12x"
+
+    evaluate same-text with label being "postfix ? on a good value is transparent",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "let n = text.parse_i64(" plus quote plus "8" plus quote plus ")?" plus newline plus "n"),
+        expected being "n = 8 | 8"
+
+    !!! An error reaching a stage that wants a list must not be fed to it: the
+    !!! second complaint would be about the wrong thing entirely.
+    evaluate same-text with label being "an error value travels a pipeline untouched",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "text.parse_i64(" plus quote plus "12x" plus quote plus ") |> list.length()"),
+        expected being "error text.not_a_number: not a number: 12x"
+
+    say ""
+    say "goblin.eval — authority is checked, then the effect is refused"
+
+    !!! The order matters.  This check passes the authority gate and is stopped
+    !!! by the missing rite, which is the only way to show the gate is not
+    !!! simply refusing everything that reaches it.
+    evaluate same-text with label being "a declared, granted binding reaches the rite",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "requires { ok: [fs.list] }" plus newline
+            plus "let e = invoke fs.list() with [ok]"),
+        expected being "no rite is installed, so invoke fs.list cannot run; this evaluator is step 4 of the sequence and performs no effects"
+
+    evaluate same-text with label being "an undeclared binding is denied",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "requires { ok: [fs.list] }" plus newline
+            plus "let e = invoke fs.list() with [other]"),
+        expected being ("no requires block declares " plus quote plus "other" plus quote
+            plus "; authority cannot be acquired here, only declared and presented")
+
+    evaluate same-text with label being "a binding not declared for this rite is denied",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "requires { ok: [fs.read] }" plus newline
+            plus "let e = invoke fs.list() with [ok]"),
+        expected being (quote plus "ok" plus quote plus " is not declared for fs.list; widen the requires block or present a binding that covers it")
+
+    !!! Declaring authority after presenting it reads as though the
+    !!! presentation had been checked against the declaration.  It was not.
+    evaluate same-text with label being "authority declared after it is presented does not count",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "let e = invoke fs.list() with [ok]" plus newline
+            plus "requires { ok: [fs.list] }"),
+        expected being ("no requires block declares " plus quote plus "ok" plus quote
+            plus "; authority cannot be acquired here, only declared and presented")
+
+    evaluate same-text with label being "an effect as a pipeline head is refused",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "requires { ok: [fs.list] }" plus newline
+            plus "invoke fs.list() with [ok] |> list.length()"),
+        expected being "an invoke must be bound to a name: write let <name> = invoke fs.list(...) with [...], because a pipeline takes pure transformations only"
+
+    evaluate same-text with label being "an effect inside an argument is refused",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "requires { ok: [fs.list] }" plus newline
+            plus "let e = list.length(invoke fs.list() with [ok])"),
+        expected being "an invoke must be bound to a name: write let <name> = invoke fs.list(...) with [...], because a pipeline takes pure transformations only"
+
+    evaluate same-text with label being "a preview is refused the same way",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "requires { ok: [fs.write] }" plus newline
+            plus "let p = preview fs.write() with [ok]"),
+        expected being "no rite is installed, so preview fs.write cannot run; this evaluator is step 4 of the sequence and performs no effects"
+
+    evaluate same-text with label being "a commit has nothing to commit",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "requires { ok: [fs.write] }" plus newline
+            plus "let c = commit(1) with [ok]"),
+        expected being "no rite is installed, so there is no plan to commit; preview and commit arrive at step 7 of the sequence"
+
+    say ""
+    say "goblin.eval — budgets bound a malformed program"
+
+    !!! The acceptance test for the whole first implementation is that
+    !!! "malformed input cannot escape its budget".  A budget nobody has seen
+    !!! fire is a budget nobody knows is wired, so this one is made to fire.
+    evaluate begin-heap with nothing
+    variable made as number is 0
+    repeat while made is less than (cell-budget plus 10)
+        evaluate make-int with whole being made
+        set made to made plus 1
+    end repeat
+    evaluate is-true with label being "the value budget stops allocation",
+        actual being (over-budget with nothing)
+    evaluate same-number with label being "and the heap stopped at the budget",
+        actual being (heap-size with nothing), expected being cell-budget
+
+    !!! A program run after an exhausted heap must not inherit the exhaustion:
+    !!! `run` begins a fresh heap, and a budget that leaked across programs
+    !!! would make the first large program poison every later one.
+    evaluate same-text with label being "a later program gets a fresh budget",
+        actual being (ran-to with source being "goblin 0.1" plus newline plus "1"),
+        expected being "1"
+
+    give nothing
+end paragraph
