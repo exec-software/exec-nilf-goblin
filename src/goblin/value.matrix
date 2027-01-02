@@ -67,6 +67,13 @@ variable exhausted as boolean is false
 
 public constant cell-budget as number is 100000
 
+!!! The cap in force.  A constant could not be lowered, so the only way to
+!!! watch exhaustion happen on a real program was a source file with 100,000
+!!! literals in it -- too slow to run and too large to commit, which is why
+!!! exhaustion mid-program went untested and a swallowed budget shipped.
+!!! A shell wants this adjustable regardless of what its tests want.
+variable cell-cap as number is 100000
+
 
 public no-items returns array of number begin paragraph
     variable none as array of number is []
@@ -94,6 +101,33 @@ public over-budget returns boolean begin paragraph
 end paragraph
 
 
+public cap-in-force returns number begin paragraph
+    give goblin.value::cell-cap
+end paragraph
+
+
+!!! Lower the cap, for a test that needs to see the budget stop a real program.
+!!! A raise past the default is refused: a caller that can widen its own bound
+!!! does not have one.
+
+public set-cell-cap receives limit as number returns boolean begin paragraph
+    when limit is less than 1 then
+        give false
+    end when
+    when limit is greater than cell-budget then
+        give false
+    end when
+    set goblin.value::cell-cap to limit
+    give true
+end paragraph
+
+
+public restore-cell-cap returns nothing begin paragraph
+    set goblin.value::cell-cap to cell-budget
+    give nothing
+end paragraph
+
+
 !!! --- Allocation.
 !!!
 !!! Over budget, allocation stops and reports the same index every time rather
@@ -106,7 +140,7 @@ add-cell receives kind as text, words as text, whole as number,
     when goblin.value::exhausted then
         give 0
     end when
-    when (the length of goblin.value::heap) is greater than (cell-budget minus 1) then
+    when (the length of goblin.value::heap) is greater than (goblin.value::cell-cap minus 1) then
         set goblin.value::exhausted to true
         give 0
     end when
@@ -212,6 +246,15 @@ end paragraph
 !!! canonical form is still owed -- goblin.form renders the AST, nothing
 !!! renders a value for a machine yet, and claiming this were that would be the
 !!! "a test oracle is not a wire form" mistake a second time.
+!!!
+!!! Every payload goes through `spelled` or `bare`, which escape control bytes
+!!! the way goblin.form::quoted does, and for the same stated reason: a
+!!! rendering is read in a terminal.  The first version of this paragraph
+!!! concatenated payloads raw, so a program holding
+!!! "\u{1b}]0;owned\u{7}" -- which the lexer accepts, since \u{...} takes any
+!!! scalar -- retitled the window of anyone who ran `goblin eval` on it, while
+!!! `goblin form` on the same file was safe.  A value renderer is as much a
+!!! terminal boundary as a tree renderer.
 
 public show receives which as number returns text begin paragraph
     value one is fetch with which being which
@@ -222,16 +265,18 @@ public show receives which as number returns text begin paragraph
         give when one.whole equals 1 give "true" otherwise give "false" end when
     end when
     when one.kind equals "text" then
-        give quote plus one.words plus quote
+        give spelled with raw being one.words
     end when
     when one.kind equals "bytes" then
-        give "b" plus quote plus one.words plus quote
+        give "b" plus (spelled with raw being one.words)
     end when
     when one.kind equals "error" then
-        give "error " plus one.words plus ": " plus (show-summary with which being which)
+        give "error " plus (bare with raw being one.words) plus ": "
+            plus (bare with raw being (show-summary with which being which))
     end when
     when one.kind equals "field" then
-        give one.words plus ": " plus (show with which being (first-item with which being which))
+        give (bare with raw being one.words) plus ": "
+            plus (show with which being (first-item with which being which))
     end when
     when one.kind equals "list" then
         give "[" plus (show-items with which being which) plus "]"
@@ -270,4 +315,42 @@ end paragraph
 show-summary receives which as number returns text begin paragraph
     value inner is fetch with which being (first-item with which being which)
     give inner.words
+end paragraph
+
+
+!!! --- Payloads, spelled so a rendering cannot drive the terminal.
+!!!
+!!! `spelled` wraps in quotes, `bare` does not; both escape the same bytes.  A
+!!! newline escaped rather than echoed also keeps one value on one line, which
+!!! is what src/main.matrix assumes when it prints a program's values.
+
+public bare receives raw as text returns text begin paragraph
+    variable out as text is ""
+    value total is nil.std.text::length with s being raw
+    variable offset as number is 0
+    repeat while offset is less than total
+        value code is byte_at with s being raw, index being offset
+        when code equals 10 then
+            set out to out plus "\n"
+        otherwise when code equals 13 then
+            set out to out plus "\r"
+        otherwise when code equals 9 then
+            set out to out plus "\t"
+        otherwise when code equals 34 then
+            set out to out plus "\" plus quote
+        otherwise when code equals 92 then
+            set out to out plus "\\"
+        otherwise when code is less than 32 or code equals 127 then
+            set out to out plus "\x" plus (code becomes text) plus ";"
+        otherwise
+            set out to out plus (from_byte with code being code)
+        end when
+        set offset to offset plus 1
+    end repeat
+    give out
+end paragraph
+
+
+public spelled receives raw as text returns text begin paragraph
+    give quote plus (bare with raw being raw) plus quote
 end paragraph

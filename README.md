@@ -71,7 +71,7 @@ commit against the real policy path. This is step 4, and it is not all of it.
 | Pure structured values | A flat heap of tagged cells: `int`, `text`, `bytes`, `bool`, `list`, `record`, `field`, `error`. No handle to anything |
 | Evaluator | Literals, `let`, names, lists, records, pure calls and pipelines |
 | Result propagation | Errors are ordinary `result<T, error>` values with a stable code and a safe summary. `?` is transparent propagation and nothing else |
-| Evaluation budgets | 100,000 values and 200,000 steps, fresh per program, tested by making them fire |
+| Evaluation budgets | 100,000 values and 200,000 steps, fresh per program. Both are tested by making them fire, and either cap can be lowered — never raised — for a test that needs exhaustion on a short program. A step is charged per node entered, per call applied, and per row a builtin walks |
 | Name resolution | A name is bound once; an unbound name is refused. There are no modules or imports to resolve yet |
 | Authority | A `with` clause is checked against its `requires` block. An undeclared binding, and a binding not declared for the named rite, are both denied. A `requires` block is read where it stands, so authority declared after it is presented does not count |
 | Effects | Checked, then refused. No rite is installed and none is simulated |
@@ -88,6 +88,10 @@ formatting, completion and interactive rendering remain outside this unit.
 Text sorts by **bytes**. `nil.std.text` has no compare, so the ordering is
 written here. It is an ordering, not a collation: sorting names in a language
 whose alphabet is not ASCII will not give that language's order.
+
+A rendered value escapes control bytes, the way `goblin.form` does for the tree,
+because a rendering is read in a terminal. `eval` and `form` are both terminal
+boundaries and neither may emit a payload raw.
 
 ## Build and inspect a script
 

@@ -99,6 +99,53 @@ This is a reading, not a measurement, and it is the one thing here most likely
 to need correcting upstream. A stage that also supplies a positional argument is
 refused rather than guessed at.
 
+## Corrections, from the first review
+
+Eight findings, all upheld, all fixed in the same branch before merge. They are
+listed because each was a path that nothing ran, which is one cause rather than
+eight, and because one of them was this record overstating its own tests.
+
+- **A rendered value emitted control bytes raw.** `goblin.form::quoted` escapes
+  them and says why — "a rendering is read in a terminal" — and `show` did not.
+  `goblin eval` on a value holding `\u{1b}]0;…\u{7}` retitled the reader's
+  window, while `goblin form` on the same file was safe. A value renderer is as
+  much a terminal boundary as a tree renderer.
+- **An exhausted value budget could be reported as success.** `eval-node`
+  checked the flag only on entry to the *next* node, and `add-cell` answers slot
+  0 once exhausted, so a program whose last allocation filled the heap printed
+  the integer 0 and exited 0.
+- **`text.parse_i64` had no overflow guard** while the integer-literal path had
+  two, and could not produce the most negative 64-bit value. It now accumulates
+  the magnitude negative, which is the only way to reach it.
+- **An unknown argument label was silently dropped.** `records.sort(field: "n",
+  ordr: sort_order.descending)` sorted *ascending* and said nothing. The parser
+  refuses a duplicate label and a duplicate record field; an unknown one now
+  gets the same treatment. Answering a different question than the one asked is
+  worse than refusing.
+- **The sort key's kind was only checked against a row already placed**, so it
+  never ran for the first row: a one-row list sorted by a list-valued key
+  reported success, and two such rows reported "mixed kinds" when neither was
+  mixed. The kind is now checked per row, and unorderable is distinct from
+  mixed.
+- **A binding declared twice in one `requires` block silently lost the second
+  rite list** — fail-closed, but silent, and the denial blamed the rite.
+- **An effect's arguments were never evaluated**, so a fault inside them hid
+  behind the missing-rite refusal. They are evaluated now, for this record's own
+  reason for checking authority before refusing: a fault with no evaluated path
+  has no tested path either.
+- **The step budget counted source size, not work.** `spend` was reached only
+  from `eval-node`, and `eval-pipeline` reaches its stages through `eval-call`,
+  so a stage cost nothing and a long list cost nothing. This record's claim that
+  both budgets were "tested by making them fire" was true of the value budget
+  and false of the step budget. A step is now charged per node, per call and per
+  row, and both budgets have a firing check.
+
+The review is the reason the caps are adjustable downward. Watching exhaustion
+happen on a real program had needed a source file with a hundred thousand
+literals in it — too slow to run and too large to commit — so that path went
+untested and a swallowed budget shipped. A cap can be lowered and never raised:
+a caller that can widen its own bound does not have one.
+
 ## What this record does not claim
 
 That Goblin can run a command. It cannot: no rite exists, and this evaluator

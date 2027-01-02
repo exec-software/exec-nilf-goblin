@@ -263,5 +263,208 @@ public eval-tests returns nothing begin paragraph
         actual being (ran-to with source being "goblin 0.1" plus newline plus "1"),
         expected being "1"
 
+    say ""
+    say "goblin.eval — what the first review caught"
+
+    !!! Every check below would have failed before the review.  They are kept
+    !!! together because they share one cause: each was a path nothing ran.
+
+    !!! A rendering is read in a terminal.  goblin.form escapes control bytes
+    !!! for that reason; `show` concatenated them raw, so a value could retitle
+    !!! a window or clear a screen through `goblin eval`.
+    evaluate same-text with label being "a control byte in text is escaped, not emitted",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus quote plus "a\u{1b}]0;x\u{7}b" plus quote),
+        expected being (quote plus "a\x27;]0;x\x7;b" plus quote)
+
+    evaluate same-text with label being "a newline in text stays on one line",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus quote plus "a\nb" plus quote),
+        expected being (quote plus "a\nb" plus quote)
+
+    evaluate same-text with label being "a quote in a field label is escaped",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "text.parse_i64(" plus quote plus "1\u{1b}2" plus quote plus ")"),
+        expected being "error text.not_a_number: not a number: 1\x27;2"
+
+    !!! An unknown label was dropped, so a typo in `order:` sorted ascending and
+    !!! said nothing.  Silently answering a different question than the one
+    !!! asked is worse than refusing.
+    evaluate same-text with label being "a misspelled argument label is refused",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "[{ n: 1 }] |> records.sort(field: " plus quote plus "n" plus quote
+            plus ", ordr: sort_order.descending)"),
+        expected being ("records.sort takes no argument named " plus quote plus "ordr" plus quote)
+
+    evaluate same-text with label being "a label on a builtin that takes none is refused",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "path(of: " plus quote plus "./x" plus quote plus ")"),
+        expected being ("path takes no argument named " plus quote plus "of" plus quote)
+
+    !!! The literal path guarded overflow twice; this one had no guard at all.
+    evaluate same-text with label being "a parse past the 64-bit range is refused, not wrapped",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "text.parse_i64(" plus quote plus "9223372036854775808" plus quote plus ")"),
+        expected being "error text.out_of_range: out of range for a 64-bit integer: 9223372036854775808"
+
+    evaluate same-text with label being "the largest 64-bit integer still parses",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "text.parse_i64(" plus quote plus "9223372036854775807" plus quote plus ")"),
+        expected being "9223372036854775807"
+
+    !!! Accumulating the magnitude upward and negating cannot reach this value.
+    evaluate same-text with label being "and so does the most negative one",
+        actual being (ran-to with source being "goblin 0.1" plus newline
+            plus "text.parse_i64(" plus quote plus "-9223372036854775808" plus quote plus ")"),
+        expected being "-9223372036854775808"
+
+    !!! The kind check only ran while comparing against a row already placed, so
+    !!! it never ran for the first row at all.
+    evaluate same-text with label being "a one-row sort on an unorderable key is refused",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "[{ k: [1] }] |> records.sort(field: " plus quote plus "k" plus quote plus ")"),
+        expected being "records.sort cannot order a list; the sort field must hold int or text"
+
+    evaluate same-text with label being "and mixed kinds are reported as mixed",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "[{ k: 1 }, { k: " plus quote plus "two" plus quote
+            plus " }] |> records.sort(field: " plus quote plus "k" plus quote plus ")"),
+        expected being "records.sort: the sort field holds mixed kinds"
+
+    !!! grants-rite answers from the first matching name, so the second list was
+    !!! lost and the denial blamed the rite instead of the duplicate.
+    evaluate same-text with label being "a binding declared twice is refused",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "requires { fs: [fs.list], fs: [fs.stat] }" plus newline
+            plus "let e = invoke fs.stat() with [fs]"),
+        expected being ("the binding " plus quote plus "fs" plus quote
+            plus " is declared twice; declare each binding once with all its rites")
+
+    !!! An effect's arguments were never evaluated, so a fault inside them was
+    !!! hidden behind the missing-rite refusal.
+    evaluate same-text with label being "an unbound name in an effect argument is reported",
+        actual being (stopped-by with source being "goblin 0.1" plus newline
+            plus "requires { ok: [fs.list] }" plus newline
+            plus "let e = invoke fs.list(at: nope) with [ok]"),
+        expected being ("nothing is bound to " plus quote plus "nope" plus quote)
+
+    say ""
+    say "goblin.eval — the step budget counts work, not source size"
+
+    !!! Before the review `spend` was reached only from eval-node, and
+    !!! eval-pipeline reaches its stages through eval-call, so a stage cost
+    !!! nothing and a long list cost nothing.  The counter measured the size of
+    !!! the source.  These two checks are what make that statement testable.
+    evaluate is-true with label being "a pipeline stage costs a step",
+        actual being (stage-costs-a-step with nothing)
+
+    evaluate is-true with label being "a sorted row costs a step",
+        actual being (row-costs-a-step with nothing)
+
+    evaluate is-true with label being "the step budget stops evaluation",
+        actual being (step-budget-fires with nothing)
+
+    say ""
+    say "goblin.eval — an exhausted budget is never reported as success"
+
+    !!! This is the check the review asked for and the one that could not be
+    !!! written before: exhaustion on a program's LAST allocation.  eval-node
+    !!! tested the flag only on the way in to the next node, and add-cell
+    !!! answers slot 0 once exhausted, so such a program printed the integer 0
+    !!! and exited 0.  The same path handed records.select and records.sort a
+    !!! list of slot-0 values and called it a good answer.
+    evaluate is-true with label being "a value budget exhausted on the last allocation is a failure",
+        actual being (last-allocation-fails with nothing)
+
+    evaluate is-true with label being "and it does not report a fabricated value",
+        actual being (exhaustion-shows-no-value with nothing)
+
+    evaluate is-true with label being "a cap cannot be raised above the built-in budget",
+        actual being (not (set-cell-cap with limit being (cell-budget plus 1)))
+
     give nothing
+end paragraph
+
+
+!!! --- Exhaustion on the final allocation.
+!!!
+!!! The cap is lowered so the program that crosses it is three lines rather
+!!! than a hundred thousand literals, and restored afterwards so later checks
+!!! run against the real bound.
+
+ran-under-cap receives source as text, limit as number returns run-result begin paragraph
+    evaluate set-cell-cap with limit being limit
+    value parsed is parse with source being source
+    value done is run with nodes being parsed.nodes, root being parsed.root
+    evaluate restore-cell-cap with nothing
+    give done
+end paragraph
+
+
+last-allocation-fails returns boolean begin paragraph
+    !!! Eight cells of capacity, and a list of eight elements: the elements fit
+    !!! and the list cell that holds them does not, so the failure is on the
+    !!! very last allocation of the statement.
+    value done is ran-under-cap with source being ("goblin 0.1" plus newline
+        plus "[1, 2, 3, 4, 5, 6, 7, 8]"), limit being 8
+    give not done.ok
+end paragraph
+
+
+exhaustion-shows-no-value returns boolean begin paragraph
+    value done is ran-under-cap with source being ("goblin 0.1" plus newline
+        plus "[1, 2, 3, 4, 5, 6, 7, 8]"), limit being 8
+    !!! Nothing is printed, rather than the 0 that slot 0 used to render as.
+    give (the length of done.lines) equals 0
+end paragraph
+
+
+!!! --- Helpers for the step-accounting checks.
+!!!
+!!! Each runs two programs that differ only in the work they do, and compares
+!!! what they spent.  Comparing counts rather than asserting a number keeps the
+!!! check meaningful when the charge per node changes.
+
+stage-costs-a-step returns boolean begin paragraph
+    value bare-list is steps-for with source being ("goblin 0.1" plus newline plus "[1, 2, 3]")
+    value piped is steps-for with source being ("goblin 0.1" plus newline
+        plus "[1, 2, 3] |> list.length()")
+    give piped is greater than bare-list
+end paragraph
+
+
+row-costs-a-step returns boolean begin paragraph
+    value two-rows is steps-for with source being ("goblin 0.1" plus newline
+        plus "[{ n: 1 }, { n: 2 }] |> records.sort(field: " plus quote plus "n" plus quote plus ")")
+    value four-rows is steps-for with source being ("goblin 0.1" plus newline
+        plus "[{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }] |> records.sort(field: "
+        plus quote plus "n" plus quote plus ")")
+    !!! Four rows cost more than two by more than the two extra literals alone.
+    give (four-rows minus two-rows) is greater than 4
+end paragraph
+
+
+steps-for receives source as text returns number begin paragraph
+    value parsed is parse with source being source
+    when not parsed.ok then
+        give minus 1
+    end when
+    evaluate run with nodes being parsed.nodes, root being parsed.root
+    give steps-spent with nothing
+end paragraph
+
+
+!!! Drive the step counter to its limit directly, the way the cell budget's
+!!! check does.  A program large enough to spend 200,000 steps would be a
+!!! multi-megabyte source file, and a budget tested only by a file nobody
+!!! commits is a budget nobody has seen fire.
+
+step-budget-fires returns boolean begin paragraph
+    variable spent as number is 0
+    variable still-going as boolean is true
+    repeat while spent is less than (step-budget plus 2)
+        set still-going to spend with nothing
+        set spent to spent plus 1
+    end repeat
+    give not still-going
 end paragraph

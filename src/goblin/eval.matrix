@@ -50,6 +50,9 @@ variable steps as number is 0
 
 public constant step-budget as number is 200000
 
+!!! The cap in force; see goblin.value's note on why this is not a constant.
+variable step-cap as number is 200000
+
 
 !!! The result of one evaluated expression.
 !!!
@@ -96,11 +99,49 @@ halt receives said as text, one-node as node returns outcome begin paragraph
 end paragraph
 
 
-!!! --- Steps.  Every node entered costs one.
+!!! --- Steps.
+!!!
+!!! Every node entered costs one, and so does every call applied and every row
+!!! a builtin touches.  The row charge is the part that matters: without it the
+!!! counter tracked the SIZE OF THE SOURCE rather than the work done, because
+!!! eval-pipeline reaches its stages through eval-call rather than eval-node.
+!!! A short program sorting a long list spent a handful of steps, and the
+!!! budget could not fire on any program a person would write.
+!!!
+!!! Public so a test can drive it to its limit, as the cell budget's test does.
+!!! A budget nobody has watched fire is a budget nobody knows is wired.
 
-spend returns boolean begin paragraph
+public spend returns boolean begin paragraph
     set goblin.eval::steps to goblin.eval::steps plus 1
-    give goblin.eval::steps is less than (step-budget plus 1)
+    give goblin.eval::steps is less than (goblin.eval::step-cap plus 1)
+end paragraph
+
+
+public set-step-cap receives limit as number returns boolean begin paragraph
+    when limit is less than 1 then
+        give false
+    end when
+    when limit is greater than step-budget then
+        give false
+    end when
+    set goblin.eval::step-cap to limit
+    give true
+end paragraph
+
+
+public restore-step-cap returns nothing begin paragraph
+    set goblin.eval::step-cap to step-budget
+    give nothing
+end paragraph
+
+
+public steps-spent returns number begin paragraph
+    give goblin.eval::steps
+end paragraph
+
+
+public over-steps returns boolean begin paragraph
+    give goblin.eval::steps is greater than goblin.eval::step-cap
 end paragraph
 
 
@@ -160,10 +201,23 @@ grants-rite receives name as text, rite as text returns boolean begin paragraph
 end paragraph
 
 
-take-requires receives nodes as array of node, which as number returns nothing begin paragraph
+!!! A repeated binding name is refused rather than merged or shadowed.
+!!!
+!!! `grants-rite` answers from the first matching name, so a second requirement
+!!! under one name silently lost its rite list -- fail-closed, but silent, and
+!!! the resulting denial named the rite rather than the duplicate.  The parser
+!!! refuses a duplicate argument label and a duplicate record field; this is
+!!! the same mistake one level up.
+
+take-requires receives nodes as array of node, which as number returns outcome begin paragraph
     value block is nodes at which
     repeat for each kid in block.children
         value one is nodes at kid
+        when declared with name being one.content then
+            give halt with said being ("the binding " plus quote plus one.content plus quote
+                plus " is declared twice; declare each binding once with all its rites"),
+                one-node being one
+        end when
         variable names as array of text is []
         repeat for each rite-kid in one.children
             append (nodes at rite-kid).content to names
@@ -171,7 +225,7 @@ take-requires receives nodes as array of node, which as number returns nothing b
         append (build grant with name being one.content, rites being names)
             to goblin.eval::grants
     end repeat
-    give nothing
+    give good with slot being 0
 end paragraph
 
 
@@ -284,6 +338,27 @@ end paragraph
 !!! nil.std.text and nothing else, which is the same check exec-lambda's
 !!! ADR 0015 ran on itself.
 
+!!! Which labels a builtin answers to.
+!!!
+!!! Every supplied label is checked against this, because dropping an unknown
+!!! one is how `records.sort(field: "size", ordr: sort_order.descending)` came
+!!! to sort ASCENDING and say nothing: `ordr` was never found, so `descending`
+!!! stayed false.  The parser already refuses a duplicate label and a duplicate
+!!! record field; an unknown label deserves the same treatment.
+
+accepts-label receives name as text, label as text returns boolean begin paragraph
+    when name equals "records.select" then
+        give label equals "fields"
+    end when
+    when name equals "records.sort" then
+        give label equals "field" or label equals "order"
+    end when
+    !!! path, text.parse_i64 and list.length take their one value positionally
+    !!! or from a pipeline, and answer to no label at all.
+    give false
+end paragraph
+
+
 public is-builtin receives name as text returns boolean begin paragraph
     when name equals "path" then give true end when
     when name equals "text.parse_i64" then give true end when
@@ -365,17 +440,41 @@ do-parse-i64 receives subject as number, has-subject as boolean, one-node as nod
         give good with slot being (make-error with code being "text.not_a_number",
             summary being ("not a number: " plus given.words))
     end when
+    !!! The magnitude is accumulated as a NEGATIVE number, which is the only
+    !!! way to reach -9223372036854775808: its magnitude has no positive form,
+    !!! so accumulating upward and negating at the end cannot produce it.
+    !!!
+    !!! Overflow is refused rather than wrapped.  goblin.eval's own comment on
+    !!! integer literals calls a wrapped value that looks plausible the worst
+    !!! outcome available, and this paragraph had no guard at all while the
+    !!! literal path had two.
     repeat while offset is less than span
         value code is byte_at with s being given.words, index being offset
         when code is less than 48 or code is greater than 57 then
             give good with slot being (make-error with code being "text.not_a_number",
                 summary being ("not a number: " plus given.words))
         end when
-        set total to (total times 10) plus (code minus 48)
+        value digit is code minus 48
+        when total is less than (minus 922337203685477580) then
+            give good with slot being (make-error with code being "text.out_of_range",
+                summary being ("out of range for a 64-bit integer: " plus given.words))
+        end when
+        set total to total times 10
+        when total is less than ((minus 9223372036854775807) minus 1 plus digit) then
+            give good with slot being (make-error with code being "text.out_of_range",
+                summary being ("out of range for a 64-bit integer: " plus given.words))
+        end when
+        set total to total minus digit
         set offset to offset plus 1
     end repeat
-    give good with slot being (make-int with whole being
-        (when is-negative give minus total otherwise give total end when))
+    when is-negative then
+        give good with slot being (make-int with whole being total)
+    end when
+    when total equals ((minus 9223372036854775807) minus 1) then
+        give good with slot being (make-error with code being "text.out_of_range",
+            summary being ("out of range for a 64-bit integer: " plus given.words))
+    end when
+    give good with slot being (make-int with whole being (minus total))
 end paragraph
 
 
@@ -417,6 +516,10 @@ do-select receives subject as number, has-subject as boolean,
     end when
     variable out as array of number is []
     repeat for each row in given.items
+        when not (spend with nothing) then
+            give halt with said being ("evaluation budget exhausted after "
+                plus (goblin.eval::step-cap becomes text) plus " steps"), one-node being one-node
+        end when
         value one-row is fetch with which being row
         when not (one-row.kind equals "record") then
             give halt with said being ("records.select expects records, found " plus one-row.kind),
@@ -482,6 +585,10 @@ do-sort receives subject as number, has-subject as boolean,
 
     variable out as array of number is []
     repeat for each row in given.items
+        when not (spend with nothing) then
+            give halt with said being ("evaluation budget exhausted after "
+                plus (goblin.eval::step-cap becomes text) plus " steps"), one-node being one-node
+        end when
         value one-row is fetch with which being row
         when not (one-row.kind equals "record") then
             give halt with said being ("records.sort expects records, found " plus one-row.kind),
@@ -491,6 +598,16 @@ do-sort receives subject as number, has-subject as boolean,
         when key is less than 0 then
             give halt with said being ("records.sort: no field " plus quote plus key-cell.words
                 plus quote plus " on a row"), one-node being one-node
+        end when
+        !!! The key's own kind is checked here, per row, rather than only while
+        !!! comparing it against a row already placed.  The comparison check
+        !!! alone never ran for the first row, so a one-row list sorted by an
+        !!! unorderable key reported success, and a two-row list said "the sort
+        !!! field holds mixed kinds" when both keys were lists.
+        value key-kind is kind-of with which being key
+        when not (key-kind equals "int" or key-kind equals "text") then
+            give halt with said being ("records.sort cannot order a " plus key-kind
+                plus "; the sort field must hold int or text"), one-node being one-node
         end when
         !!! Insert into place, scanning from the end so equal keys stay in
         !!! arrival order: on an equal key neither `ahead` holds, the scan
@@ -578,11 +695,11 @@ eval-node receives nodes as array of node, which as number,
     value one is nodes at which
     when not (spend with nothing) then
         give halt with said being ("evaluation budget exhausted after "
-            plus (step-budget becomes text) plus " steps"), one-node being one
+            plus (goblin.eval::step-cap becomes text) plus " steps"), one-node being one
     end when
     when over-budget with nothing then
         give halt with said being ("value budget exhausted after "
-            plus (cell-budget becomes text) plus " values"), one-node being one
+            plus ((cap-in-force with nothing) becomes text) plus " values"), one-node being one
     end when
 
     when one.kind equals "int" then
@@ -736,6 +853,10 @@ end paragraph
 eval-call receives nodes as array of node, which as number,
     subject as number, has-subject as boolean returns outcome begin paragraph
     value one is nodes at which
+    when not (spend with nothing) then
+        give halt with said being ("evaluation budget exhausted after "
+            plus (goblin.eval::step-cap becomes text) plus " steps"), one-node being one
+    end when
     when not (is-builtin with name being one.content) then
         give halt with said being ("no such function " plus quote plus one.content plus quote
             plus "; this evaluator has no rites, only pure functions"), one-node being one
@@ -761,6 +882,14 @@ eval-call receives nodes as array of node, which as number,
             set use-subject to taken.slots at at-index
             set have to true
         otherwise
+            !!! The binding comes first deliberately: `otherwise` followed
+            !!! directly by `when` is Matrix's else-if, which would swallow this
+            !!! condition and orphan the outer `end when`.
+            value named-ok is accepts-label with name being one.content, label being label
+            when not named-ok then
+                give halt with said being (one.content plus " takes no argument named "
+                    plus quote plus label plus quote), one-node being one
+            end when
             append label to labels
             append (taken.slots at at-index) to slots
         end when
@@ -887,6 +1016,16 @@ eval-effect receives nodes as array of node, which as number,
     when not checked.ok then
         give checked
     end when
+    !!! The arguments are evaluated even though the rite cannot run, for this
+    !!! record's own reason for checking authority before refusing: a fault that
+    !!! has no evaluated path has no tested path either.  Without this,
+    !!! `invoke fs.list(at: nope) with [ok]` reported the missing rite and said
+    !!! nothing about the unbound name.
+    value taken is eval-args with nodes being nodes, which being (one.children at 0)
+    when not taken.ok then
+        give build outcome with ok being false, slot being 0, complaint being taken.complaint,
+            line being taken.line, column being taken.column
+    end when
     give refuse-effect with verb being one.kind, rite being one.content, one-node being one
 end paragraph
 
@@ -924,8 +1063,7 @@ eval-statement receives nodes as array of node, which as number returns outcome 
     end when
 
     when one.kind equals "requires" then
-        evaluate take-requires with nodes being nodes, which being which
-        give good with slot being 0
+        give take-requires with nodes being nodes, which being which
     end when
 
     when one.kind equals "let" then
@@ -979,7 +1117,25 @@ public run receives nodes as array of node, root as number returns run-result be
             give build run-result with ok being false, complaint being done.complaint,
                 line being done.line, column being done.column, lines being shown
         end when
+        !!! The budget is checked AFTER the statement as well as on entry to the
+        !!! next node.  eval-node only tested the flag on the way in, and
+        !!! add-cell answers 0 once exhausted, so a program whose LAST
+        !!! allocation filled the heap printed slot 0 -- the integer 0 -- and
+        !!! reported success with exit 0.  The same path let records.select and
+        !!! records.sort return a list of slot-0 values as a good answer.
         value one is nodes at kid
+        when over-budget with nothing then
+            give build run-result with ok being false,
+                complaint being ("value budget exhausted after "
+                    plus ((cap-in-force with nothing) becomes text) plus " values"),
+                line being one.line, column being one.column, lines being shown
+        end when
+        when over-steps with nothing then
+            give build run-result with ok being false,
+                complaint being ("evaluation budget exhausted after "
+                    plus (goblin.eval::step-cap becomes text) plus " steps"),
+                line being one.line, column being one.column, lines being shown
+        end when
         when one.kind equals "express" then
             append (show with which being done.slot) to shown
         end when
