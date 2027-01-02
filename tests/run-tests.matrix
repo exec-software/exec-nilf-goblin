@@ -9,10 +9,12 @@ read nil.std.core
 read everything from goblin.tests.harness
 read everything from goblin.tests.lexer
 read everything from goblin.tests.parser
+read everything from goblin.tests.eval
 
 main returns number begin paragraph
     evaluate lexer-tests with nothing
     evaluate parser-tests with nothing
+    evaluate eval-tests with nothing
 
     say ""
     when goblin.tests.harness::checks-failed is greater than 0 then

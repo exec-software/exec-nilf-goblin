@@ -1,10 +1,16 @@
 !!! goblin — the Anomalous shell, front end.
 !!!
-!!! What exists today is the front end: a lexer, a parser and a canonical
-!!! rendering of the tagged tree.  There is no evaluator, so this tool reads
-!!! and checks programs and prints their structure.  It does not run them, and
-!!! it says so rather than implying otherwise -- a tool that names a stage it
-!!! cannot perform is the failure `docs/agents.md` rule 5 exists to prevent.
+!!! What exists today is the front end -- a lexer, a parser and a canonical
+!!! rendering of the tagged tree -- and an evaluator for the PURE subset.
+!!! `eval` runs a program that computes over values.  It performs no system
+!!! effect: `invoke`, `preview` and `commit` have their authority checked and
+!!! are then refused, because no rite exists to call.  That is step 4 of
+!!! Anomalous decision 0010's sequence, which puts rite schemas at step 5 and
+!!! real effects at step 7.
+!!!
+!!! The tool names what it cannot do rather than implying otherwise -- a tool
+!!! that names a stage it cannot perform is the failure `docs/agents.md` rule 5
+!!! exists to prevent.
 !!!
 !!! Copyright MMVIII - MMXXVI Execute Software.  All rights reserved.
 
@@ -17,6 +23,7 @@ read everything from goblin.lexer
 read everything from goblin.parser
 read everything from goblin.ast
 read everything from goblin.form
+read everything from goblin.eval
 
 
 constant goblin-version as text is "0.1.0-dev"
@@ -29,6 +36,7 @@ usage returns number begin paragraph
     say ""
     say "commands:"
     say "  check <file>     parse a .goblin program; report the first fault"
+    say "  eval <file>      run the pure subset; print each value"
     say "  form <file>      print the canonical tagged tree"
     say "  tokens <file>    print the token stream"
     say "  version          print the version"
@@ -37,8 +45,9 @@ usage returns number begin paragraph
     say "exit codes: 0 ok, 1 usage error, 2 the program has a fault,"
     say "            3 the file could not be read"
     say ""
-    say "There is no evaluator yet.  goblin parses and checks; it does not run"
-    say "programs.  See goblin/README.md for what is built and what is not."
+    say "eval runs the pure subset only.  invoke, preview and commit have their"
+    say "authority checked and are then refused: no rite is installed, and none"
+    say "is faked.  See README.md for what is built and what is not."
     give 0
 end paragraph
 
@@ -95,7 +104,8 @@ main returns number begin paragraph
         give usage with nothing
     end when
 
-    value wants-file is command equals "check" or command equals "form" or command equals "tokens"
+    value wants-file is command equals "check" or command equals "form"
+        or command equals "tokens" or command equals "eval"
     when not wants-file then
         evaluate write_error with s being ("goblin: unknown command "
             plus quote plus command plus quote plus " (try 'goblin help')" plus newline)
@@ -133,6 +143,20 @@ main returns number begin paragraph
 
     when command equals "form" then
         say render with nodes being parsed.nodes, which being parsed.root
+        give 0
+    end when
+
+    when command equals "eval" then
+        value ran is run with nodes being parsed.nodes, root being parsed.root
+        repeat for each one-line in ran.lines
+            say one-line
+        end repeat
+        when not ran.ok then
+            evaluate write_error with s being (path plus ":"
+                plus (ran.line becomes text) plus ":" plus (ran.column becomes text)
+                plus ": " plus ran.complaint plus newline)
+            give 2
+        end when
         give 0
     end when
 

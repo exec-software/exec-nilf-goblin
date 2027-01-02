@@ -1,0 +1,356 @@
+!!! goblin.value — pure structured values.
+!!!
+!!! Anomalous decision 0010's implementation sequence puts "pure structured
+!!! values, result propagation, evaluation budgets" at step 4, after the front
+!!! end and *before* any rite schema or control plane.  So these values carry
+!!! no handle to anything: there is no file, no socket, no sigil and no object
+!!! reference among the kinds below, and there is deliberately nowhere in this
+!!! shape to put one.
+!!!
+!!! A flat heap, not a tree of records, for the reason goblin.ast gives: a
+!!! Matrix record cannot hold a field of its own type, so a value's parts are
+!!! indices into one array.
+!!!
+!!! Copyright MMVIII - MMXXVI Execute Software.  All rights reserved.
+
+book goblin.value
+
+read nil.std.core
+read nil.std.text
+
+
+!!! One value.
+!!!
+!!!   kind    the tag; the closed set is below.
+!!!   words   text payload: text and bytes content, a field's label, an
+!!!           error's code.
+!!!   whole   numeric payload: an int's value, a bool as 1 or 0.
+!!!   items   indices into the heap.
+!!!
+!!! The kinds:
+!!!
+!!!   int     whole is the value
+!!!   text    words is the payload
+!!!   bytes   words is the payload; may contain NUL
+!!!   bool    whole is 1 or 0
+!!!   list    items are the elements, in order
+!!!   record  items are field values
+!!!   field   words is the label; items is exactly one value
+!!!   error   words is the code; items is exactly one text value, the summary
+!!!
+!!! There is no "nothing" kind.  A rite that observes nothing returns an empty
+!!! record, because a caller that has to distinguish "no answer" from "an
+!!! absent value" is the source-read bug in src/main.matrix wearing a hat.
+
+public cell begin record
+    field kind as text
+    field words as text
+    field whole as number
+    field items as array of number
+end record
+
+
+!!! The heap, and the budget that bounds it.
+!!!
+!!! Held in book variables rather than threaded, for goblin.parser's reason:
+!!! Matrix passes records by value, so a heap threaded through a recursive
+!!! evaluator is copied at every call.  One evaluation runs at a time.
+!!!
+!!! The budget is not a safety net bolted on afterwards.  Step 4 of the
+!!! sequence names "evaluation budgets" in the same breath as the values
+!!! themselves, and the acceptance test for the whole first implementation is
+!!! that "malformed input cannot escape its budget".  A heap that grows until
+!!! the host dies fails that test no matter how correct its arithmetic is.
+
+variable heap as array of cell is []
+variable exhausted as boolean is false
+
+public constant cell-budget as number is 100000
+
+!!! The cap in force.  A constant could not be lowered, so the only way to
+!!! watch exhaustion happen on a real program was a source file with 100,000
+!!! literals in it -- too slow to run and too large to commit, which is why
+!!! exhaustion mid-program went untested and a swallowed budget shipped.
+!!! A shell wants this adjustable regardless of what its tests want.
+variable cell-cap as number is 100000
+
+
+public no-items returns array of number begin paragraph
+    variable none as array of number is []
+    give none
+end paragraph
+
+
+!!! --- Reset, for one evaluation.
+
+public begin-heap returns nothing begin paragraph
+    variable fresh as array of cell is []
+    set goblin.value::heap to fresh
+    set goblin.value::exhausted to false
+    give nothing
+end paragraph
+
+
+public heap-size returns number begin paragraph
+    give the length of goblin.value::heap
+end paragraph
+
+
+public over-budget returns boolean begin paragraph
+    give goblin.value::exhausted
+end paragraph
+
+
+public cap-in-force returns number begin paragraph
+    give goblin.value::cell-cap
+end paragraph
+
+
+!!! Lower the cap, for a test that needs to see the budget stop a real program.
+!!! A raise past the default is refused: a caller that can widen its own bound
+!!! does not have one.
+
+public set-cell-cap receives limit as number returns boolean begin paragraph
+    when limit is less than 1 then
+        give false
+    end when
+    when limit is greater than cell-budget then
+        give false
+    end when
+    set goblin.value::cell-cap to limit
+    give true
+end paragraph
+
+
+public restore-cell-cap returns nothing begin paragraph
+    set goblin.value::cell-cap to cell-budget
+    give nothing
+end paragraph
+
+
+!!! --- Allocation.
+!!!
+!!! Over budget, allocation stops and reports the same index every time rather
+!!! than growing.  The caller checks `over-budget`; a caller that does not gets
+!!! a valid index to a real cell, so it cannot corrupt the heap by ignoring the
+!!! signal -- it just gets an answer that the evaluator will refuse to use.
+
+add-cell receives kind as text, words as text, whole as number,
+    items as array of number returns number begin paragraph
+    when goblin.value::exhausted then
+        give 0
+    end when
+    when (the length of goblin.value::heap) is greater than (goblin.value::cell-cap minus 1) then
+        set goblin.value::exhausted to true
+        give 0
+    end when
+    append (build cell with kind being kind, words being words,
+        whole being whole, items being items) to goblin.value::heap
+    give (the length of goblin.value::heap) minus 1
+end paragraph
+
+
+public make-int receives whole as number returns number begin paragraph
+    give add-cell with kind being "int", words being "", whole being whole,
+        items being (no-items with nothing)
+end paragraph
+
+
+public make-text receives words as text returns number begin paragraph
+    give add-cell with kind being "text", words being words, whole being 0,
+        items being (no-items with nothing)
+end paragraph
+
+
+public make-bytes receives words as text returns number begin paragraph
+    give add-cell with kind being "bytes", words being words, whole being 0,
+        items being (no-items with nothing)
+end paragraph
+
+
+public make-bool receives flag as boolean returns number begin paragraph
+    give add-cell with kind being "bool", words being "",
+        whole being (when flag give 1 otherwise give 0 end when),
+        items being (no-items with nothing)
+end paragraph
+
+
+public make-list receives items as array of number returns number begin paragraph
+    give add-cell with kind being "list", words being "", whole being 0,
+        items being items
+end paragraph
+
+
+public make-field receives label as text, held as number returns number begin paragraph
+    variable one as array of number is []
+    append held to one
+    give add-cell with kind being "field", words being label, whole being 0,
+        items being one
+end paragraph
+
+
+public make-record receives fields as array of number returns number begin paragraph
+    give add-cell with kind being "record", words being "", whole being 0,
+        items being fields
+end paragraph
+
+
+!!! An error value.
+!!!
+!!! The spec's error schema is long -- domain and code, safe summary, machine
+!!! details, source span, rite and principal, retry class, partial-effect and
+!!! compensation, causal chain, disclosure labels.  This carries two of those
+!!! fields and does not pretend to carry the rest: a stable code, and a safe
+!!! human summary.  The span is held by the evaluator beside the value, since
+!!! nothing here can hold a node identity yet.
+
+public make-error receives code as text, summary as text returns number begin paragraph
+    variable one as array of number is []
+    append (make-text with words being summary) to one
+    give add-cell with kind being "error", words being code, whole being 0,
+        items being one
+end paragraph
+
+
+!!! --- Reading.
+
+public fetch receives which as number returns cell begin paragraph
+    value total is the length of goblin.value::heap
+    when total is less than 1 then
+        give build cell with kind being "error", words being "heap.empty",
+            whole being 0, items being (no-items with nothing)
+    end when
+    when which is less than 0 then
+        give goblin.value::heap at 0
+    end when
+    when which is greater than (total minus 1) then
+        give goblin.value::heap at 0
+    end when
+    give goblin.value::heap at which
+end paragraph
+
+
+public kind-of receives which as number returns text begin paragraph
+    give (fetch with which being which).kind
+end paragraph
+
+
+public is-error receives which as number returns boolean begin paragraph
+    give (fetch with which being which).kind equals "error"
+end paragraph
+
+
+!!! --- Rendering, for a person reading a terminal.
+!!!
+!!! This is a presentation of a value and is not its canonical encoding.  The
+!!! canonical form is still owed -- goblin.form renders the AST, nothing
+!!! renders a value for a machine yet, and claiming this were that would be the
+!!! "a test oracle is not a wire form" mistake a second time.
+!!!
+!!! Every payload goes through `spelled` or `bare`, which escape control bytes
+!!! the way goblin.form::quoted does, and for the same stated reason: a
+!!! rendering is read in a terminal.  The first version of this paragraph
+!!! concatenated payloads raw, so a program holding
+!!! "\u{1b}]0;owned\u{7}" -- which the lexer accepts, since \u{...} takes any
+!!! scalar -- retitled the window of anyone who ran `goblin eval` on it, while
+!!! `goblin form` on the same file was safe.  A value renderer is as much a
+!!! terminal boundary as a tree renderer.
+
+public show receives which as number returns text begin paragraph
+    value one is fetch with which being which
+    when one.kind equals "int" then
+        give one.whole becomes text
+    end when
+    when one.kind equals "bool" then
+        give when one.whole equals 1 give "true" otherwise give "false" end when
+    end when
+    when one.kind equals "text" then
+        give spelled with raw being one.words
+    end when
+    when one.kind equals "bytes" then
+        give "b" plus (spelled with raw being one.words)
+    end when
+    when one.kind equals "error" then
+        give "error " plus (bare with raw being one.words) plus ": "
+            plus (bare with raw being (show-summary with which being which))
+    end when
+    when one.kind equals "field" then
+        give (bare with raw being one.words) plus ": "
+            plus (show with which being (first-item with which being which))
+    end when
+    when one.kind equals "list" then
+        give "[" plus (show-items with which being which) plus "]"
+    end when
+    when one.kind equals "record" then
+        give "{" plus (show-items with which being which) plus "}"
+    end when
+    give "(!" plus one.kind plus ")"
+end paragraph
+
+
+show-items receives which as number returns text begin paragraph
+    value one is fetch with which being which
+    variable out as text is ""
+    variable first as boolean is true
+    repeat for each kid in one.items
+        when not first then
+            set out to out plus ", "
+        end when
+        set out to out plus (show with which being kid)
+        set first to false
+    end repeat
+    give out
+end paragraph
+
+
+public first-item receives which as number returns number begin paragraph
+    value one is fetch with which being which
+    when (the length of one.items) is less than 1 then
+        give 0
+    end when
+    give one.items at 0
+end paragraph
+
+
+show-summary receives which as number returns text begin paragraph
+    value inner is fetch with which being (first-item with which being which)
+    give inner.words
+end paragraph
+
+
+!!! --- Payloads, spelled so a rendering cannot drive the terminal.
+!!!
+!!! `spelled` wraps in quotes, `bare` does not; both escape the same bytes.  A
+!!! newline escaped rather than echoed also keeps one value on one line, which
+!!! is what src/main.matrix assumes when it prints a program's values.
+
+public bare receives raw as text returns text begin paragraph
+    variable out as text is ""
+    value total is nil.std.text::length with s being raw
+    variable offset as number is 0
+    repeat while offset is less than total
+        value code is byte_at with s being raw, index being offset
+        when code equals 10 then
+            set out to out plus "\n"
+        otherwise when code equals 13 then
+            set out to out plus "\r"
+        otherwise when code equals 9 then
+            set out to out plus "\t"
+        otherwise when code equals 34 then
+            set out to out plus "\" plus quote
+        otherwise when code equals 92 then
+            set out to out plus "\\"
+        otherwise when code is less than 32 or code equals 127 then
+            set out to out plus "\x" plus (code becomes text) plus ";"
+        otherwise
+            set out to out plus (from_byte with code being code)
+        end when
+        set offset to offset plus 1
+    end repeat
+    give out
+end paragraph
+
+
+public spelled receives raw as text returns text begin paragraph
+    give quote plus (bare with raw being raw) plus quote
+end paragraph
